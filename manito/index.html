@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>마니또 뽑기</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #f3f6f2; color: #22302a; font-family: "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; word-break: keep-all; }
+  main { max-width: 640px; margin: 0 auto; padding: 28px 16px 48px; }
+  h1 { margin: 0 0 6px; font-size: 28px; }
+  h2 { margin: 28px 0 10px; font-size: 18px; }
+  h2 small { font-weight: 400; color: #5a6b62; }
+  p { margin: 0; color: #5a6b62; line-height: 1.5; }
+  button { font: inherit; cursor: pointer; border-radius: 10px; border: 1px solid #c4d0c8; background: #fff; color: inherit; padding: 12px; min-height: 48px; }
+  button:focus-visible, textarea:focus-visible { outline: 3px solid #e0a03a; outline-offset: 2px; }
+  button.main { background: #2f6b4f; border-color: #2f6b4f; color: #fff; font-weight: 700; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 8px; }
+  .grid button.done { background: #dfe8e1; color: #5a6b62; border-color: transparent; }
+  .bar { display: flex; gap: 8px; margin-top: 32px; }
+  .bar button { flex: 1; }
+  textarea { width: 100%; height: 200px; font: inherit; line-height: 1.6; padding: 12px; border: 1px solid #c4d0c8; border-radius: 10px; background: #fff; color: inherit; }
+  .error { color: #b3261e; margin-top: 10px; min-height: 1.5em; }
+  dialog { border: 0; border-radius: 16px; padding: 28px 22px 22px; width: min(360px, calc(100vw - 32px)); text-align: center; color: inherit; }
+  dialog::backdrop { background: rgba(20, 35, 28, .75); }
+  #msg { font-size: 18px; color: #22302a; white-space: pre-line; }
+  #result { font-size: 40px; font-weight: 800; color: #2f6b4f; margin: 14px 0 4px; }
+  dialog .bar { margin-top: 22px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>마니또 뽑기</h1>
+
+  <section id="setup">
+    <p>한 줄에 한 명씩, 또는 쉼표로 구분해 적어 주세요. 형제는 형제끼리, 자매는 자매끼리 뽑힙니다.</p>
+    <h2><label for="inM">형제</label></h2>
+    <textarea id="inM"></textarea>
+    <h2><label for="inF">자매</label></h2>
+    <textarea id="inF"></textarea>
+    <p class="error" id="error" role="alert"></p>
+    <button class="main" id="draw" style="width:100%">뽑기</button>
+  </section>
+
+  <section id="play" hidden>
+    <p>이름을 누르면 그 사람 전용 링크가 나옵니다. 본인에게만 보내 주세요.</p>
+    <h2>형제 <small id="cntM"></small></h2>
+    <div class="grid" id="gridM"></div>
+    <h2>자매 <small id="cntF"></small></h2>
+    <div class="grid" id="gridF"></div>
+    <div class="bar"><button id="reset">명단 수정 / 다시 뽑기</button></div>
+  </section>
+
+  <section id="mine" hidden>
+    <p id="hello" style="font-size:18px;margin:20px 0"></p>
+    <button class="main" id="open" style="width:100%">내 마니또 확인하기</button>
+  </section>
+</main>
+
+<dialog id="dlg">
+  <p id="msg"></p>
+  <div id="result" hidden></div>
+  <div class="bar">
+    <button id="no">취소</button>
+    <button class="main" id="yes"></button>
+  </div>
+</dialog>
+
+<script>
+const DEFAULTS = { M: [], F: [] }; // 공개 저장소이므로 명단은 코드에 넣지 않는다
+const LABEL = { M: '형제', F: '자매' };
+const KEY = 'manito-link-v1';
+const $ = id => document.getElementById(id);
+
+// state: { names: {M,F}, pairs: {M: {이름: 마니또}, F: {...}} | null, seen: [이름표] }
+let state = load() || { names: DEFAULTS, pairs: null, seen: [] };
+
+function load() {
+  try { return JSON.parse(localStorage.getItem(KEY)); } catch (e) { return null; }
+}
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* 저장 불가 시 새로고침 전까지만 유지 */ }
+}
+
+function shuffle(list) {
+  const a = [...list];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+// 본인이 본인을 뽑은 경우가 하나라도 있으면 전체를 다시 섞는다
+function drawPairs(names) {
+  let picked;
+  do { picked = shuffle(names); } while (picked.some((n, i) => n === names[i]));
+  return Object.fromEntries(names.map((n, i) => [n, picked[i]]));
+}
+
+function parse(text) {
+  return text.split(/[\n,]/).map(s => s.trim()).filter(Boolean);
+}
+
+function validate(names) {
+  for (const g of ['M', 'F']) {
+    const list = names[g];
+    if (list.length === 1) return `${LABEL[g]}가 1명이면 뽑을 수 없습니다. 2명 이상 적어 주세요.`;
+    const dup = list.find((n, i) => list.indexOf(n) !== i);
+    if (dup) return `${LABEL[g]} 명단에 "${dup}"이(가) 두 번 있습니다. 동명이인이면 이름 뒤에 구분을 붙여 주세요.`;
+  }
+  if (!names.M.length && !names.F.length) return '명단을 적어 주세요.';
+  return '';
+}
+
+function render() {
+  $('setup').hidden = !!state.pairs;
+  $('play').hidden = !state.pairs;
+  if (!state.pairs) {
+    $('inM').value = state.names.M.join('\n');
+    $('inF').value = state.names.F.join('\n');
+    return;
+  }
+  for (const g of ['M', 'F']) {
+    const isSeen = n => state.seen.includes(g + n);
+    $('cnt' + g).textContent = `${state.names[g].filter(isSeen).length} / ${state.names[g].length}명 전달`;
+    $('grid' + g).replaceChildren(...state.names[g].map(n => {
+      const b = document.createElement('button');
+      b.textContent = isSeen(n) ? n + ' ✓' : n;
+      b.className = isSeen(n) ? 'done' : '';
+      b.onclick = () => sendLink(g, n);
+      return b;
+    }));
+  }
+}
+
+function openDialog(msg, yesText, onYes) {
+  $('msg').textContent = msg;
+  $('result').hidden = true;
+  $('result').textContent = '';
+  $('no').hidden = false;
+  $('yes').textContent = yesText;
+  $('yes').onclick = onYes;
+  if (!$('dlg').open) $('dlg').showModal();
+}
+
+// 결과를 주소의 # 뒤에 담는다. # 뒤는 서버로 전송되지 않는다.
+// 암호화가 아니라 눈에 바로 안 보이게 하는 인코딩이다.
+function encode(data) {
+  const bytes = new TextEncoder().encode(JSON.stringify(data));
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function decode(text) {
+  const bin = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
+  return JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, c => c.charCodeAt(0))));
+}
+
+function sendLink(g, name) {
+  const url = location.href.split('#')[0] + '#' + encode([name, state.pairs[g][name]]);
+  const text = `${name}님의 마니또 확인 링크입니다. 본인만 열어 주세요!\n${url}`;
+  const canShare = navigator.share && matchMedia('(pointer: coarse)').matches;
+  const again = state.seen.includes(g + name) ? '이미 전달한 이름입니다.\n' : '';
+  openDialog(`${again}${name}님에게 링크를 보낼까요?`, canShare ? '공유하기' : '링크 복사', async () => {
+    try {
+      if (canShare) await navigator.share({ text });
+      else await navigator.clipboard.writeText(text);
+    } catch (e) {
+      if (e.name !== 'AbortError') $('msg').textContent = '전달하지 못했습니다. 크롬이나 사파리에서 열어 다시 시도해 주세요.';
+      return;
+    }
+    state.seen = [...new Set([...state.seen, g + name])];
+    save();
+    render();
+    if (canShare) return $('dlg').close();
+    $('msg').textContent = `복사했습니다. ${name}님에게 붙여넣어 보내 주세요.`;
+    $('no').hidden = true;
+    $('yes').textContent = '닫기';
+    $('yes').onclick = () => $('dlg').close();
+  });
+}
+
+function renderMine() {
+  $('setup').hidden = $('play').hidden = true;
+  $('mine').hidden = false;
+  let data;
+  try { data = decode(location.hash.slice(1)); } catch (e) { /* 아래에서 안내 */ }
+  const ok = Array.isArray(data) && data.length === 2;
+  $('open').hidden = !ok;
+  $('hello').textContent = ok ? `${data[0]}님, 주변에 보는 사람이 없을 때 눌러 주세요.` : '링크가 잘렸거나 잘못되었습니다. 링크를 다시 받아 주세요.';
+  $('open').onclick = () => {
+    openDialog(`${data[0]}님의 마니또는`, '닫기', () => $('dlg').close());
+    $('no').hidden = true;
+    $('result').textContent = data[1];
+    $('result').hidden = false;
+  };
+}
+
+$('draw').onclick = () => {
+  const names = { M: parse($('inM').value), F: parse($('inF').value) };
+  const err = validate(names);
+  $('error').textContent = err;
+  if (err) return;
+  state = { names, pairs: { M: drawPairs(names.M), F: drawPairs(names.F) }, seen: [] };
+  save();
+  render();
+  scrollTo(0, 0);
+};
+
+$('reset').onclick = () => openDialog('이미 보낸 링크에는 예전 결과가 남습니다. 다시 뽑으면 모두에게 새로 보내야 합니다.\n다시 뽑을까요?', '지우고 다시', () => {
+  state = { names: state.names, pairs: null, seen: [] };
+  save();
+  render();
+  $('dlg').close();
+});
+
+$('no').onclick = () => $('dlg').close();
+$('dlg').addEventListener('close', () => { $('result').textContent = ''; });
+window.addEventListener('hashchange', () => location.reload());
+if (location.hash.length > 1) renderMine(); else render();
+</script>
+</body>
+</html>
